@@ -15,6 +15,7 @@ Press a key, click what you need.
 - **Best first**: each slice uses its best item. Hover it and the rest fan out around it, best to worst clockwise.
 - **Buff food marked**: a green arrow on food and drink that also gives you a buff.
 - **Quick to cancel**: release anywhere else to close. Right-click goes back a level, Escape closes.
+- **Quick Use**: optional. Hold the key, let go over an item to use it, anywhere else to close. Turn it on in Options > AddOns > Radial Consumables, or `/rc quick`.
 - **Works in combat**: open it and drink a potion mid-fight.
 - **Every client language**: items are told apart by the game's own data, not their names.
 

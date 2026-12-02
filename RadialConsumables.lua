@@ -57,26 +57,45 @@ catcher:SetAttribute("_onclick", [[
 
 -- The keybind target. Some clients send a binding click on press and
 -- release, some once: act on the press, or on a release with no press.
-local toggle = CreateFrame("Button", "RadialConsumablesToggle", UIParent, "SecureHandlerClickTemplate")
+-- With Quick Use on, the press opens and the release uses the icon under
+-- the cursor: the toggle copies that icon's action and performs it itself,
+-- so it works in combat. A release over nothing closes.
+local toggle = CreateFrame("Button", "RadialConsumablesToggle", UIParent, "SecureActionButtonTemplate")
 toggle:RegisterForClicks("AnyUp", "AnyDown")
+toggle:SetAttribute("useOnKeyDown", false)
 toggle:EnableMouse(false)
 toggle:SetSize(1, 1)
 toggle:SetPoint("TOPLEFT")
-toggle:SetFrameRef("header", header)
-toggle:SetAttribute("_onclick", [[
-	if down then
-		self:SetAttribute("pressed", true)
-	elseif self:GetAttribute("pressed") then
-		self:SetAttribute("pressed", nil)
-		return
+header:WrapScript(toggle, "OnClick", [[
+	if not owner:GetAttribute("quick") then
+		if down then
+			self:SetAttribute("pressed", true)
+		elseif self:GetAttribute("pressed") then
+			self:SetAttribute("pressed", nil)
+			return false
+		end
+	elseif not down then
+		if not owner:GetAttribute("state") then return false end
+		local id = owner:GetAttribute("hover")
+		local b = id and owner:GetFrameRef("btn" .. id)
+		local kind = b and b:IsVisible() and b:GetAttribute("type")
+		local slot = b and b:GetAttribute("slot")
+		if not kind or (slot and owner:GetAttribute("state") ~= "root" and slot ~= owner:GetAttribute("active")) then
+			owner:RunAttribute("close")
+			return false
+		end
+		self:SetAttribute("type", kind)
+		self:SetAttribute("item", b:GetAttribute("item"))
+		self:SetAttribute("macrotext", b:GetAttribute("macrotext"))
+		return nil, "used"
 	end
-	local header = self:GetFrameRef("header")
-	if header:GetAttribute("state") then
-		header:RunAttribute("close")
+	if owner:GetAttribute("state") then
+		owner:RunAttribute("close")
 	else
-		header:RunAttribute("open")
+		owner:RunAttribute("open")
 	end
-]])
+	return false
+]], [[ owner:RunAttribute("close") ]])
 
 local root = CreateFrame("Frame", nil, header, "SecureFrameTemplate")
 root:SetSize(1, 1)
@@ -160,6 +179,7 @@ header:SetAttribute("close", ([[
 	self:GetFrameRef("catcher"):Hide()
 	self:ClearBindings()
 	self:SetAttribute("state", nil)
+	self:SetAttribute("hover", nil)
 ]]):format(#CATEGORIES))
 
 -- Right click on any icon goes back; any other click uses it and closes.
@@ -177,6 +197,14 @@ local USE_PRE = [[
 	return nil, "used"
 ]]
 local USE_POST = [[ owner:RunAttribute("close") ]]
+
+-- The icon under the cursor, for Quick Use's release.
+local HOVER_ENTER = [[ owner:SetAttribute("hover", self:GetAttribute("rcid")) ]]
+local HOVER_LEAVE = [[
+	if owner:GetAttribute("hover") == self:GetAttribute("rcid") then
+		owner:SetAttribute("hover", nil)
+	end
+]]
 
 -- Entering a root slice opens its ring at once, replacing any open one;
 -- a slice without a ring takes the root back. After "back" the slice under
@@ -283,11 +311,16 @@ local function newButton(parent, isSlice)
 	b.count = top:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
 	b.count:SetPoint("BOTTOMRIGHT", 2, -2)
 
+	local id = #allButtons + 1
+	b:SetAttribute("rcid", id)
+	header:SetFrameRef("btn" .. id, b)
 	header:WrapScript(b, "OnClick", USE_PRE, USE_POST)
+	header:WrapScript(b, "OnEnter", HOVER_ENTER)
+	header:WrapScript(b, "OnLeave", HOVER_LEAVE)
 	if isSlice then header:WrapScript(b, "OnEnter", ENTER_SLICE) end
 	b:HookScript("OnEnter", showTip)
 	b:HookScript("OnLeave", GameTooltip_Hide)
-	allButtons[#allButtons + 1] = b
+	allButtons[id] = b
 	return b
 end
 
@@ -551,6 +584,57 @@ local function queueRebuild()
 end
 
 ---------------------------------------------------------------------------
+-- Quick Use
+
+local PREFIX = "|cffffd200Radial Consumables:|r "
+local quickQueued = false
+local quickSetting
+
+-- Secure attributes can't change in combat: wait for it to end.
+local function applyQuick()
+	if InCombatLockdown() then
+		if not quickQueued then
+			quickQueued = true
+			print(PREFIX .. "Quick Use changes when combat ends.")
+		end
+		return
+	end
+	quickQueued = false
+	toggle:SetAttribute("pressed", nil)
+	header:SetAttribute("quick", RadialConsumablesDB.quickUse or nil)
+end
+
+local QUICK_TIP = "Hold the key to open the ring, let go over an item to use it, let go anywhere else to close.\n\nOff: press the key to open the ring, click an item to use it."
+
+local function setupOptions()
+	if not (Settings and Settings.RegisterVerticalLayoutCategory) then return end
+	local category = Settings.RegisterVerticalLayoutCategory("Radial Consumables")
+	quickSetting = Settings.RegisterAddOnSetting(category, "RADIALCONSUMABLES_QUICK_USE", "quickUse",
+		RadialConsumablesDB, Settings.VarType.Boolean, "Quick Use", false)
+	quickSetting:SetValueChangedCallback(applyQuick)
+	Settings.CreateCheckbox(category, quickSetting, QUICK_TIP)
+	Settings.RegisterAddOnCategory(category)
+end
+
+SLASH_RADIALCONSUMABLES1 = "/rc"
+SlashCmdList.RADIALCONSUMABLES = function(msg)
+	if msg:lower():match("^%s*quick%s*$") then
+		local on = not RadialConsumablesDB.quickUse
+		if quickSetting then
+			quickSetting:SetValue(on)
+		else
+			RadialConsumablesDB.quickUse = on
+			applyQuick()
+		end
+		if not InCombatLockdown() then
+			print(PREFIX .. "Quick Use " .. (on and "on" or "off") .. ".")
+		end
+	else
+		print(PREFIX .. "/rc quick - hold the key, let go over an item to use it. Now " .. (RadialConsumablesDB.quickUse and "on" or "off") .. ".")
+	end
+end
+
+---------------------------------------------------------------------------
 -- Events
 
 local events = CreateFrame("Frame")
@@ -569,13 +653,15 @@ events:SetScript("OnEvent", function(_, event)
 			if not GetBindingKey(ACTION) then
 				local taken = GetBindingAction(DEFAULT_KEY)
 				if taken and taken ~= "" then
-					print("|cffffd200Radial Consumables:|r Alt+F is taken by " .. taken .. "; set a key in Key Bindings > Radial Consumables.")
+					print(PREFIX .. "Alt+F is taken by " .. taken .. "; set a key in Key Bindings > Radial Consumables.")
 				else
 					SetBinding(DEFAULT_KEY, ACTION)
 					SaveBindings(GetCurrentBindingSet())
 				end
 			end
 		end
+		setupOptions()
+		applyQuick()
 		queueRebuild()
 	elseif event == "BAG_UPDATE_DELAYED" then
 		for _, b in ipairs(allButtons) do updateCount(b) end
@@ -586,6 +672,10 @@ events:SetScript("OnEvent", function(_, event)
 		end
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		if dirty then queueRebuild() end
+		if quickQueued then
+			applyQuick()
+			print(PREFIX .. "Quick Use " .. (RadialConsumablesDB.quickUse and "on" or "off") .. ".")
+		end
 	elseif event == "GET_ITEM_INFO_RECEIVED" or event == "SPELL_DATA_LOAD_RESULT" then
 		if pending then queueRebuild() end
 	else
